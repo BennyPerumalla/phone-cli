@@ -298,11 +298,18 @@ fn is_non_interactive_layout_container(el: &InteractElement) -> bool {
         .any(|suffix| ends_with_ascii_ignore_case(simple, suffix))
 }
 
+/// Whether a non-interactive Android element carries enough identity to count as an occluder.
+///
+/// A resource id alone does not count on a plain `android.view.View`. Apps use those for scrims,
+/// gradients and dividers, which can come later in the tree than the controls drawn above them,
+/// and a view that is not clickable does not take the tap.
 fn has_non_empty_occluder_label(el: &InteractElement) -> bool {
-    [&el.text, &el.desc, &el.id, &el.value]
-        .into_iter()
-        .flatten()
-        .any(|s| !trim_js_whitespace(s).is_empty())
+    let non_empty = |s: &Option<String>| {
+        s.as_deref()
+            .is_some_and(|s| !trim_js_whitespace(s).is_empty())
+    };
+    [&el.text, &el.desc, &el.value].into_iter().any(non_empty)
+        || (el.class.trim() != "android.view.View" && non_empty(&el.id))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -574,11 +581,11 @@ fn occluder_rank(
 /// Only considers elements `j > idx` with positive-area frames that strictly contain
 /// `elements[idx]`'s center while excluding contained descendants, co-located identical-bounds
 /// layers (1 px tolerance), full-screen backdrop scrims, transparent system bar chrome, unlabeled
-/// non-interactive wrappers, non-interactive Android layout containers, and transparent
-/// pass-through iOS containers. On iOS, clear opaque bars and overlays (`Toolbar`,
-/// `NavigationBar`, `TabBar`, `Alert`, `Sheet`) and interactive controls count as occluders.
-/// When multiple overlays cover the center, prefers the smallest-area interactive match
-/// (breaking ties toward the later paint-order index).
+/// non-interactive wrappers, plain Android views with only a resource id, non-interactive Android
+/// layout containers, and transparent pass-through iOS containers. On iOS, clear opaque bars and
+/// overlays (`Toolbar`, `NavigationBar`, `TabBar`, `Alert`, `Sheet`) and interactive controls count
+/// as occluders. When multiple overlays cover the center, prefers the smallest-area interactive
+/// match (breaking ties toward the later paint-order index).
 #[must_use]
 pub fn occluded_by_later_element(
     elements: &[InteractElement],
@@ -2691,7 +2698,7 @@ impl<B: InteractBackend> InteractEngine<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::uiautomator::parse_uiautomator_xml;
+    use crate::uiautomator::{parse_uiautomator_snapshot, parse_uiautomator_xml};
 
     #[derive(Debug, PartialEq)]
     enum Call {
@@ -4354,6 +4361,96 @@ mod tests {
         assert_eq!(compute_occluders(&elements, screen), vec![Some(1), None]);
         assert_eq!(occluded_by_later_element(&elements, screen, 0), Some(1));
         assert_eq!(occluded_by_later_element(&elements, screen, 1), None);
+    }
+
+    /// Trimmed from a real VLC for Android 3.7.2 player on Android 15, where `uiautomator dump`
+    /// has no `drawing-order`. VLC draws the `hud_*background` gradients under the controls, but
+    /// they come later in the tree.
+    const VLC_PLAYER_XML: &str = r#"<hierarchy rotation="1">
+  <node resource-id="org.videolan.vlc:id/player_root" class="android.widget.FrameLayout" package="org.videolan.vlc" content-desc="Video player. Tap to show controls. Tap the back button to hide them" clickable="false" enabled="true" bounds="[0,0][2400,1080]">
+    <node resource-id="org.videolan.vlc:id/player_ui_container" class="android.widget.FrameLayout" package="org.videolan.vlc" clickable="false" enabled="true" bounds="[0,0][2400,1080]">
+      <node resource-id="org.videolan.vlc:id/progress_overlay" class="android.view.ViewGroup" package="org.videolan.vlc" clickable="false" enabled="true" bounds="[108,61][2400,1019]">
+        <node text="1:50" resource-id="org.videolan.vlc:id/player_overlay_time" class="android.widget.TextView" package="org.videolan.vlc" clickable="true" enabled="true" bounds="[169,790][1254,826]" />
+        <node text="5:00" resource-id="org.videolan.vlc:id/player_overlay_length" class="android.widget.TextView" package="org.videolan.vlc" clickable="true" enabled="true" bounds="[1254,790][2339,826]" />
+        <node resource-id="org.videolan.vlc:id/player_overlay_seekbar" class="android.widget.SeekBar" package="org.videolan.vlc" content-desc="1 minutes 22 seconds out of 5 minutes " clickable="true" enabled="true" bounds="[159,826][2349,897]" />
+        <node resource-id="org.videolan.vlc:id/player_overlay_tracks" class="android.widget.ImageView" package="org.videolan.vlc" content-desc="Tracks" clickable="true" enabled="true" bounds="[169,917][251,999]" />
+        <node resource-id="org.videolan.vlc:id/orientation_toggle" class="android.widget.ImageView" package="org.videolan.vlc" content-desc="Tap to lock/unlock orientation" clickable="true" enabled="true" bounds="[312,917][394,999]" />
+        <node resource-id="org.videolan.vlc:id/player_overlay_play" class="android.widget.ImageView" package="org.videolan.vlc" content-desc="Play" clickable="true" enabled="true" bounds="[1193,897][1315,1019]" />
+        <node resource-id="org.videolan.vlc:id/player_resize" class="android.widget.ImageView" package="org.videolan.vlc" content-desc="Aspect ratio" clickable="true" enabled="true" bounds="[2114,917][2196,999]" />
+        <node resource-id="org.videolan.vlc:id/player_overlay_adv_function" class="android.widget.ImageView" package="org.videolan.vlc" content-desc="advanced options" clickable="true" enabled="true" bounds="[2257,917][2339,999]" />
+      </node>
+      <node resource-id="org.videolan.vlc:id/hud_right_overlay" class="android.view.ViewGroup" package="org.videolan.vlc" clickable="false" enabled="true" bounds="[108,61][2400,196]">
+        <node text="lusor demo video" resource-id="org.videolan.vlc:id/player_overlay_title" class="android.widget.TextView" package="org.videolan.vlc" clickable="false" enabled="true" bounds="[455,81][2053,156]" />
+      </node>
+    </node>
+    <node resource-id="org.videolan.vlc:id/video_layout" class="android.widget.FrameLayout" package="org.videolan.vlc" clickable="false" enabled="true" bounds="[0,0][2400,1080]">
+      <node resource-id="org.videolan.vlc:id/player_surface_frame" class="android.widget.FrameLayout" package="org.videolan.vlc" clickable="false" enabled="true" bounds="[0,0][2400,1080]">
+        <node resource-id="org.videolan.vlc:id/surface_video" class="android.view.View" package="org.videolan.vlc" clickable="false" enabled="true" bounds="[240,0][2160,1080]" />
+        <node resource-id="org.videolan.vlc:id/surface_subtitles" class="android.view.View" package="org.videolan.vlc" clickable="false" enabled="true" bounds="[240,0][2160,1080]" />
+      </node>
+    </node>
+    <node resource-id="org.videolan.vlc:id/hud_right_background" class="android.view.View" package="org.videolan.vlc" clickable="false" enabled="true" bounds="[0,0][2400,383]" />
+    <node resource-id="org.videolan.vlc:id/hud_background" class="android.view.View" package="org.videolan.vlc" clickable="false" enabled="true" bounds="[0,748][2400,1080]" />
+  </node>
+</hierarchy>"#;
+
+    #[test]
+    fn occluded_by_later_element_skips_vlc_id_only_background_views() {
+        let raw = parse_uiautomator_snapshot(VLC_PLAYER_XML, Some(ScreenSize::new(1080, 2400)));
+        assert_eq!(raw.size, Some(ScreenSize::new(2400, 1080)));
+        for desc in ["Tracks", "Play", "Aspect ratio", "advanced options"] {
+            assert!(
+                raw.elements
+                    .iter()
+                    .any(|el| el.desc.as_deref() == Some(desc)),
+                "fixture is missing {desc}"
+            );
+        }
+        assert!(raw.elements.iter().any(|el| {
+            el.id.as_deref() == Some("org.videolan.vlc:id/hud_background")
+                && el.class == "android.view.View"
+        }));
+
+        let screen = Some((2400.0, 1080.0));
+        let occluders = compute_occluders(&raw.elements, screen);
+        for (idx, el) in raw.elements.iter().enumerate() {
+            assert_eq!(occluders[idx], None, "{:?} {:?}", el.id, el.desc);
+            assert_eq!(occluded_by_later_element(&raw.elements, screen, idx), None);
+        }
+    }
+
+    #[test]
+    fn occluded_by_later_element_keeps_labeled_clickable_and_non_plain_id_only_occluders() {
+        let mut button = sample_el(
+            "Play",
+            None,
+            None,
+            "android.widget.Button",
+            [400, 2100, 200, 100],
+        );
+        button.clickable = true;
+        let screen = Some((1080.0, 2400.0));
+        let id = Some("com.example:id/cover");
+        let frame = [0, 2000, 1080, 300];
+
+        let id_only = sample_el("", None, id, "android.view.View", frame);
+        let blank_label = sample_el("", Some("  "), id, "android.view.View", frame);
+        for cover in [id_only.clone(), blank_label] {
+            let elements = vec![button.clone(), cover];
+            assert_eq!(compute_occluders(&elements, screen), vec![None, None]);
+            assert_eq!(occluded_by_later_element(&elements, screen, 0), None);
+        }
+
+        let mut clickable = id_only;
+        clickable.clickable = true;
+        let described = sample_el("", Some("Banner"), id, "android.view.View", frame);
+        let image = sample_el("", None, id, "android.widget.ImageView", frame);
+        let custom = sample_el("", None, id, "com.example.CoverView", frame);
+        for cover in [clickable, described, image, custom] {
+            let elements = vec![button.clone(), cover];
+            assert_eq!(compute_occluders(&elements, screen), vec![Some(1), None]);
+            assert_eq!(occluded_by_later_element(&elements, screen, 0), Some(1));
+        }
     }
 
     #[test]
